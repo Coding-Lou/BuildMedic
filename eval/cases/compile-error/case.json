@@ -1,0 +1,5 @@
+{
+  "description": "Simplify damage calculation",
+  "failing_stage": "Build",
+  "expected": {"category": "compile_error", "file": "DamageCalculator.cs"}
+}

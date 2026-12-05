@@ -1,0 +1,5 @@
+{
+  "description": "Add match summary output",
+  "failing_stage": "Build",
+  "expected": {"category": "compile_error", "file": "Program.cs"}
+}

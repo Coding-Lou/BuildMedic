@@ -1,0 +1,6 @@
+.env
+secrets/
+eval/results/
+.git/
+**/bin/
+**/obj/

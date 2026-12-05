@@ -1,0 +1,16 @@
+# Secrets
+.env
+secrets/
+
+# Build output
+**/bin/
+**/obj/
+**/artifacts/
+**/TestResults/
+__pycache__/
+.pytest_cache/
+
+# Local results (copy the ones you want to keep into docs/)
+eval/results/
+
+.DS_Store

@@ -1,0 +1,155 @@
+name: buildmedic
+
+# Perforce binaries (linux aarch64); checksums from the official SHA256SUMS file.
+x-p4: &p4-args
+  P4_BASE_URL: https://ftp.perforce.com/perforce/r26.2/bin.linux26aarch64
+  P4_SHA256: 1fe031116957d813823c0a8a6b1df758596cd30614802e0a144b1919d395e928
+
+x-agent: &agent
+  build:
+    context: ./jenkins/agent
+    args: *p4-args
+  image: buildmedic/agent:1
+  restart: unless-stopped
+  mem_limit: 1536m
+  environment:
+    JENKINS_AGENT_SSH_PUBKEY: ${AGENT_SSH_PUBKEY:?run make init first}
+
+services:
+  p4d:
+    build:
+      context: ./perforce
+      args:
+        <<: *p4-args
+        P4D_SHA256: bfb5fd936fb47089d03878d16d3a5838eec5359e8c589e5a00d15d997f3a21f0
+    image: buildmedic/p4d:2026.2
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      P4ADMIN_USER: ${P4ADMIN_USER:?}
+      P4ADMIN_PASSWORD: ${P4ADMIN_PASSWORD:?}
+    ports:
+      - "127.0.0.1:1666:1666"
+    volumes:
+      - p4-root:/p4/root
+    healthcheck:
+      test: ["CMD", "p4", "-p", "localhost:1666", "info", "-s"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  jenkins:
+    build: ./jenkins/controller
+    image: buildmedic/jenkins:2.580.3
+    restart: unless-stopped
+    mem_limit: 1536m
+    environment:
+      JENKINS_ADMIN_ID: ${JENKINS_ADMIN_ID:?}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:?}
+      P4_JENKINS_PASSWORD: ${P4_JENKINS_PASSWORD:?}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      TRIAGE_MODEL: ${TRIAGE_MODEL:-claude-opus-5-5}
+      TRIAGE_BASE_URL: ${TRIAGE_BASE_URL:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - jenkins-home:/var/jenkins_home
+      - ./jenkins/controller/casc.yaml:/usr/share/jenkins/casc/casc.yaml:ro
+      - ./jenkins/controller/game_build.groovy:/usr/share/jenkins/casc-jobs/game_build.groovy:ro
+    secrets:
+      - agent_ssh_key
+      - agent_1_host_key_pub
+      - agent_2_host_key_pub
+    depends_on:
+      p4d:
+        condition: service_healthy
+      agent-1:
+        condition: service_started
+      agent-2:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/login"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 40s
+
+  agent-1:
+    <<: *agent
+    volumes:
+      - agent-1-work:/home/jenkins/agent
+      - agent-1-nuget:/home/jenkins/.nuget
+      - ./secrets/agent_1_host_key:/etc/ssh/ssh_host_ed25519_key:ro
+
+  agent-2:
+    <<: *agent
+    volumes:
+      - agent-2-work:/home/jenkins/agent
+      - agent-2-nuget:/home/jenkins/.nuget
+      - ./secrets/agent_2_host_key:/etc/ssh/ssh_host_ed25519_key:ro
+
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      # 3002: 3000 is a common conflict.
+      - "127.0.0.1:3002:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
+  # Not started by "up": used through "docker compose run" (see Makefile).
+  tools:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: tools/Dockerfile
+      args: *p4-args
+    image: buildmedic/tools:1
+    environment:
+      P4PORT: p4d:1666
+      P4ADMIN_USER: ${P4ADMIN_USER:?}
+      P4ADMIN_PASSWORD: ${P4ADMIN_PASSWORD:?}
+      P4_JENKINS_PASSWORD: ${P4_JENKINS_PASSWORD:?}
+      P4_DEV_PASSWORD: ${P4_DEV_PASSWORD:?}
+      JENKINS_URL: http://jenkins:8080
+      JENKINS_ADMIN_ID: ${JENKINS_ADMIN_ID:?}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:?}
+    volumes:
+      - .:/repo:ro
+      - ./eval/results:/repo/eval/results
+
+secrets:
+  agent_ssh_key:
+    file: ./secrets/agent_ssh_key
+  agent_1_host_key_pub:
+    file: ./secrets/agent_1_host_key.pub
+  agent_2_host_key_pub:
+    file: ./secrets/agent_2_host_key.pub
+
+volumes:
+  p4-root:
+  jenkins-home:
+  agent-1-work:
+  agent-1-nuget:
+  agent-2-work:
+  agent-2-nuget:
+  prometheus-data:
+  grafana-data:

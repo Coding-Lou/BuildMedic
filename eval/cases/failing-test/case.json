@@ -1,0 +1,5 @@
+{
+  "description": "Tune critical hit balance",
+  "failing_stage": "Test",
+  "expected": {"category": "test_failure", "file": "DamageCalculator.cs"}
+}

@@ -1,0 +1,117 @@
+# Jenkins Configuration as Code. Secrets come from env vars and /run/secrets.
+jenkins:
+  systemMessage: "BuildMedic - everything here is managed by Configuration as Code"
+  # No builds on the controller: they would have access to JENKINS_HOME.
+  numExecutors: 0
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "${JENKINS_ADMIN_ID}"
+          password: "${JENKINS_ADMIN_PASSWORD}"
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+  globalNodeProperties:
+    - envVars:
+        env:
+          - key: "TRIAGE_MODEL"
+            value: "${TRIAGE_MODEL:-claude-opus-5-5}"
+          # Empty means "use the real API". Only set it to test against a stub server.
+          - key: "TRIAGE_BASE_URL"
+            value: "${TRIAGE_BASE_URL:-}"
+  nodes:
+    - permanent:
+        name: "agent-1"
+        labelString: "linux dotnet"
+        numExecutors: 1
+        remoteFS: "/home/jenkins/agent"
+        launcher:
+          ssh:
+            host: "agent-1"
+            port: 22
+            credentialsId: "agent-ssh-key"
+            javaPath: "/opt/java/openjdk/bin/java"
+            sshHostKeyVerificationStrategy:
+              manuallyProvidedKeyVerificationStrategy:
+                key: "${trim:${readFile:/run/secrets/agent_1_host_key_pub}}"
+    - permanent:
+        name: "agent-2"
+        labelString: "linux dotnet"
+        numExecutors: 1
+        remoteFS: "/home/jenkins/agent"
+        launcher:
+          ssh:
+            host: "agent-2"
+            port: 22
+            credentialsId: "agent-ssh-key"
+            javaPath: "/opt/java/openjdk/bin/java"
+            sshHostKeyVerificationStrategy:
+              manuallyProvidedKeyVerificationStrategy:
+                key: "${trim:${readFile:/run/secrets/agent_2_host_key_pub}}"
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - basicSSHUserPrivateKey:
+              scope: SYSTEM
+              id: "agent-ssh-key"
+              username: "jenkins"
+              privateKeySource:
+                directEntry:
+                  privateKey: "${readFile:/run/secrets/agent_ssh_key}"
+          # Used by the P4 plugin for sync and polling.
+          - password:
+              scope: GLOBAL
+              id: "perforce-p4"
+              description: "Perforce user for sync and polling"
+              p4port: "p4d:1666"
+              username: "jenkins"
+              password: "${P4_JENKINS_PASSWORD}"
+              retry: "1"
+              timeout: "30000"   # milliseconds
+          # Same account, usable from scripts (p4 describe in the triage step).
+          - usernamePassword:
+              scope: GLOBAL
+              id: "perforce-userpass"
+              description: "Perforce user for command-line p4"
+              username: "jenkins"
+              password: "${P4_JENKINS_PASSWORD}"
+          - string:
+              scope: GLOBAL
+              id: "anthropic-api-key"
+              description: "Claude API key for build failure triage"
+              secret: "${ANTHROPIC_API_KEY:-}"
+
+unclassified:
+  location:
+    url: "http://localhost:8080/"
+  globalLibraries:
+    libraries:
+      # Trusted library: runs outside the Groovy sandbox, so only the Perforce
+      # superuser may submit to //build (see tools/seed.sh).
+      - name: "buildmedic"
+        defaultVersion: "now"
+        implicit: false
+        allowVersionOverride: false
+        # Keeps library changes out of changelogs and polling. Polling the library
+        # checkout fails after a restart (its workspace name needs BUILD_NUMBER).
+        includeInChangesets: false
+        retriever:
+          modernSCM:
+            scm:
+              globalLib:
+                credential: "perforce-p4"
+                charset: "none"
+                path: "//build/jenkins-lib"
+  prometheusConfiguration:
+    # Scraped from inside the compose network; the host port is bound to localhost.
+    useAuthenticatedEndpoint: false
+    collectingMetricsPeriodInSeconds: 15
+    countSuccessfulBuilds: true
+    countFailedBuilds: true
+    countAbortedBuilds: true
+
+jobs:
+  - file: /usr/share/jenkins/casc-jobs/game_build.groovy

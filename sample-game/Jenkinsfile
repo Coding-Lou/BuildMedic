@@ -1,0 +1,83 @@
+// Pipeline for //game/main. Common steps live in the trusted shared library
+// (//build/jenkins-lib), which game developers cannot modify.
+@Library('buildmedic') _
+
+pipeline {
+    agent none
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+        timestamps()
+        timeout(time: 20, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '50'))
+    }
+
+    // The Perforce polling trigger lives in the job definition (game_build.groovy).
+
+    parameters {
+        booleanParam(name: 'CLEAN_BUILD', defaultValue: false,
+                     description: 'Delete bin/obj first instead of building incrementally')
+    }
+
+    stages {
+        stage('Build and test') {
+            agent { label 'dotnet' }
+            stages {
+                stage('Sync') {
+                    steps {
+                        script {
+                            // Incremental: only files that changed since the last sync.
+                            env.BUILD_CHANGE = p4Checkout()
+                            currentBuild.displayName = "#${env.BUILD_NUMBER} @${env.BUILD_CHANGE}"
+                        }
+                    }
+                }
+                stage('Clean') {
+                    when { expression { params.CLEAN_BUILD } }
+                    steps { sh 'bash ./ci/build.sh clean' }
+                }
+                stage('Build') {
+                    steps { sh 'bash ./ci/build.sh build' }
+                }
+                stage('Test') {
+                    steps { sh 'bash ./ci/build.sh test' }
+                    post {
+                        always {
+                            junit testResults: 'artifacts/test-results/*.xml', allowEmptyResults: false
+                            stash name: 'test-results', includes: 'artifacts/test-results/*.xml', allowEmpty: true
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Package') {
+            parallel {
+                stage('linux-x64 (Bash)') {
+                    agent { label 'dotnet' }
+                    steps {
+                        // Pinned: every branch must package the changelist that was tested.
+                        p4Checkout(pin: env.BUILD_CHANGE)
+                        sh 'bash ./ci/build.sh package linux-x64'
+                        archiveArtifacts artifacts: 'artifacts/*.zip', fingerprint: true
+                    }
+                }
+                stage('win-x64 (PowerShell)') {
+                    agent { label 'dotnet' }
+                    steps {
+                        p4Checkout(pin: env.BUILD_CHANGE)
+                        sh 'pwsh -NoProfile -File ./ci/build.ps1 -Target package -Runtime win-x64'
+                        archiveArtifacts artifacts: 'artifacts/*.zip', fingerprint: true
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            triageFailure(change: env.BUILD_CHANGE)
+        }
+    }
+}

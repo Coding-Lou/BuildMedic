@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/BuildFarm.App/BuildFarm.App.csproj" />
+  <Project Path="tests/BuildFarm.Tests/BuildFarm.Tests.csproj" />
+</Solution>

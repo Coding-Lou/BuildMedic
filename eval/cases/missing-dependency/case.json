@@ -1,0 +1,5 @@
+{
+  "description": "Prepare JSON export of match results",
+  "failing_stage": "Build",
+  "expected": {"category": "dependency", "file": "BuildFarm.App.csproj"}
+}

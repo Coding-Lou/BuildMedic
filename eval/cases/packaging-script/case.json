@@ -1,0 +1,5 @@
+{
+  "description": "Rename app path for Windows packaging",
+  "failing_stage": "win-x64 (PowerShell)",
+  "expected": {"category": "build_script", "file": "build.ps1"}
+}
