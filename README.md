@@ -23,8 +23,11 @@ locally with a single `make up`:
   diagnosis (category, root cause, suspect file, suspect changelist, suggested fix),
 - a **failure-injection harness** that submits five known-broken changelists and scores the result.
 
+**Result:** all 5 seeded failures were caught at the expected stage, and the AI step named the right
+category, file **and** changelist in **5 of 5** cases (Claude Opus 5.5, [full report](docs/eval-with-claude.md)).
+
 ![Pipeline with a failed PowerShell packaging branch](docs/screenshots/04-pipeline-failed.png)
-<sub>A seeded bad changelist (`@11`) breaks only the Windows packaging branch; the Linux branch still ships. The build description is written by the triage step.</sub>
+<sub>A seeded bad changelist (`@21`) breaks only the Windows packaging branch; the Linux branch still ships. The description at the top was written by the AI triage step: it names the changed line, the resulting MSBuild error, the file and the changelist.</sub>
 
 ## What this project demonstrates
 
@@ -189,6 +192,9 @@ two artists never produce changes that cannot be merged.
 | ![Stage view](docs/screenshots/03-stage-view.png) | ![Grafana](docs/screenshots/05-grafana.png) |
 | **Stage view** across the evaluation run: each red cell is a seeded failure, each green row the restore. Test trend shows the one failing-test case. | **Grafana** during the evaluation: build duration, per-stage duration, executor use, cumulative and failed builds. |
 
+![AI triage on a failing test](docs/screenshots/07-triage-test-failure.png)
+<sub>**AI triage on the `failing-test` case:** the description explains that changelist 15 changed the critical-hit multiplier from 2 to 3, so the test expecting 60 now gets 90. `triage.md` and `triage.json` are archived with the build.</sub>
+
 ![Perforce history](docs/screenshots/06-p4-changes.png)
 <sub>Perforce history produced by `make eval`: each broken changelist is followed by a "Restore known-good state" changelist. `p4 describe` shows changelist 11 touched only `ci/build.ps1`.</sub>
 
@@ -213,28 +219,34 @@ again and waits for a green build before the next case. A diagnosis counts as co
 | `missing-dependency` | NuGet package version that does not exist | `dependency` | `BuildFarm.App.csproj` | Build |
 | `packaging-script` | wrong project path in `build.ps1` | `build_script` | `build.ps1` | win-x64 (PowerShell) |
 
-**Results** (run 2026-12-05, Apple Silicon, full report in
-[`docs/eval-without-api-key.md`](docs/eval-without-api-key.md)):
+**Results** (run 2026-12-05 23:10 UTC, Apple Silicon, model `claude-opus-5-5`; full report with
+every diagnosis in [`docs/eval-with-claude.md`](docs/eval-with-claude.md)):
 
-| Case | Changelist | Build | Failed at expected stage | Triage |
-|---|---|---|---|---|
-| `compile-error` | 3 | #2 | ✅ Build | degraded (no API key) |
-| `failing-test` | 5 | #4 | ✅ Test | degraded (no API key) |
-| `forgotten-file` | 7 | #6 | ✅ Build | degraded (no API key) |
-| `missing-dependency` | 9 | #8 | ✅ Build | degraded (no API key) |
-| `packaging-script` | 11 | #10 | ✅ win-x64 (PowerShell) | degraded (no API key) |
+| Case | CL | Build | Failed at expected stage | Category | File | CL | Confidence | Model's root cause (abridged) |
+|---|---|---|---|---|---|---|---|---|
+| `compile-error` | 13 | #12 | ✅ Build | ✅ | ✅ | ✅ | high | Semicolon removed from line 11 of `DamageCalculator.cs`, `CS1002 ; expected` |
+| `failing-test` | 15 | #14 | ✅ Test | ✅ | ✅ | ✅ | high | Crit multiplier raised from 2 to 3; test expects 60, gets 90 |
+| `forgotten-file` | 17 | #16 | ✅ Build | ✅ | ✅ | ✅ | high | `Program.cs` calls `MatchReport`, which was never submitted, `CS0103` |
+| `missing-dependency` | 19 | #18 | ✅ Build | ✅ | ✅ | ✅ | high | `Newtonsoft.Json` 999.0.0 does not exist, `NU1102`; test project fails only as a consequence |
+| `packaging-script` | 21 | #20 | ✅ win-x64 | ✅ | ✅ | ✅ | high | `$app` in `build.ps1` points to `src/BuildFarm.Game`, `MSB1009`; Linux branch unaffected |
 
-- **Failure detection: 5/5** broken changelists failed at exactly the expected stage, and every
+- **Failure detection: 5/5.** Every broken changelist failed at exactly the expected stage, and every
   restore changelist built green.
-- **Diagnosis accuracy with the real Claude API: not measured yet.** This run had no API key, so it
-  tested the detection path and the fail-safe path, not the model.
-- Five cases written by the same author as the prompt are a smoke test, not a benchmark.
+- **Diagnosis: 5/5 fully correct** (category, file and changelist all match). The root-cause text,
+  which the score does not judge, was also accurate in every case: it separated the first error from
+  follow-on errors (e.g. the test project failing restore only because it references the app) and
+  suggested a concrete fix.
+- An earlier run without an API key ([report](docs/eval-without-api-key.md)) gave the same 5/5
+  detection with triage degrading cleanly.
+- **Caveat:** five cases written by the same author as the prompt, on a tiny codebase, are a smoke
+  test, not a benchmark. Real build logs are longer and failures are messier.
 
 ### 2. Fail-safe behaviour of the triage step
 
 | Scenario | Expected | Observed |
 |---|---|---|
 | No API key configured | build result unchanged, description explains why | ✅ all 5 failed builds kept `FAILURE` and showed *"AI triage unavailable: No API key configured"* |
+| Real Claude API | diagnosis written, build result unchanged | ✅ all 5 failed builds kept `FAILURE`; triage added about 5 s (`Post Actions` stage) |
 | Triage path against a local **stub** API (`TRIAGE_BASE_URL`) | evidence collected, request sent, structured response parsed, description written | ✅ end to end |
 | Malformed model output, API errors, oversize logs, secrets in logs | degrade or redact, never crash | ✅ covered by unit tests (below) |
 
@@ -251,13 +263,14 @@ JUnit parsing, log truncation and noise filtering.
 
 ### 4. Build timing
 
-Durations from the Jenkins API for the eleven builds of the evaluation run:
+Durations from the Jenkins API for both evaluation runs:
 
 | Build type | Builds | Duration |
 |---|---|---|
 | First build after `make clean` (cold NuGet cache, no `bin/obj`) | #1 | 24.7 s |
-| Incremental green builds (sync, build, test, 2× package) | #3, #5, #7, #9, #11 | 10.5 – 13.4 s (mean 11.7 s) |
-| Failed builds, including the triage step | #2, #4, #6, #8, #10 | 7.6 – 14.2 s |
+| Incremental green builds (sync, build, test, 2× package) | #3 – #21, odd | 8.7 – 14.7 s (mean 11.6 s) |
+| Failed builds, triage degraded (no key) | #2 – #10, even | 7.6 – 14.2 s |
+| Failed builds, triage calling Claude | #12 – #20, even | 11.3 – 22.2 s |
 
 The sample project is tiny, so these numbers show the pipeline overhead and the effect of keeping
 `bin/obj` between builds, not real game build times.
@@ -396,11 +409,10 @@ Ordered by priority. Each item says why it matters.
 
 | # | Item | Why | Size |
 |---|---|---|---|
-| 1 | Run `make eval` with a real API key and publish diagnosis accuracy | The triage step's value is unmeasured until then | S |
-| 2 | Windows build agent running `build.ps1` natively | Windows packaging is currently cross-published from Linux and never run on Windows | M |
-| 3 | Perforce `change-commit` trigger instead of polling | Builds start in seconds instead of up to a minute, and polling load goes away as jobs grow | M |
-| 4 | Ephemeral agents (one container per build) | Long-lived agents let one build affect the next | M |
-| 5 | Folder-scoped credentials and reviewed pipeline changes | Today anyone who edits the `Jenkinsfile` can use every global credential | M |
-| 6 | Grow the eval set: flaky tests, infrastructure failures, multi-changelist regressions | Five cases by one author are a smoke test, not a benchmark | M |
-| 7 | Alerting on failure-rate and queue-time thresholds | The dashboard shows problems but nobody is notified | S |
-| 8 | TLS for `p4d` and the web UIs | Everything is plain text today, only acceptable on localhost | S |
+| 1 | Windows build agent running `build.ps1` natively | Windows packaging is currently cross-published from Linux and never run on Windows | M |
+| 2 | Perforce `change-commit` trigger instead of polling | Builds start in seconds instead of up to a minute, and polling load goes away as jobs grow | M |
+| 3 | Ephemeral agents (one container per build) | Long-lived agents let one build affect the next | M |
+| 4 | Folder-scoped credentials and reviewed pipeline changes | Today anyone who edits the `Jenkinsfile` can use every global credential | M |
+| 5 | Grow the eval set: flaky tests, infrastructure failures, multi-changelist regressions | Five cases by one author are a smoke test, not a benchmark | M |
+| 6 | Alerting on failure-rate and queue-time thresholds | The dashboard shows problems but nobody is notified | S |
+| 7 | TLS for `p4d` and the web UIs | Everything is plain text today, only acceptable on localhost | S |
